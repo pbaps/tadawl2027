@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "trading_system"
+version = "0.2.0"
+description = "Architecture-first trading system configuration and validation"
+requires-python = ">=3.11"
+dependencies = ["PyYAML>=6.0", "SQLAlchemy>=2.0", "Alembic>=1.13"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

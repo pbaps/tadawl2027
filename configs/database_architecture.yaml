@@ -1,0 +1,925 @@
+version: 0.3.1
+phase: Phase 3 - Database Architecture - CO-004 Refinement
+architecture_only: true
+implementation_prohibited:
+- sql_scripts
+- sqlalchemy_models
+- alembic_migrations
+- postgresql_connections
+- ingestion_code
+- trading_logic
+schemas:
+  ref:
+    responsibility: Stable reference metadata for assets, providers, exchanges, calendars,
+      and timeframes.
+    depends_on: []
+  market_raw:
+    responsibility: Immutable provider-sourced historical observations before cleaning
+      or normalization.
+    depends_on:
+    - ref
+  market_clean:
+    responsibility: Validated, normalized, analysis-ready historical candles derived
+      from raw data.
+    depends_on:
+    - ref
+    - market_raw
+  market_live:
+    responsibility: Short-lived live quotes/candles isolated from historical stores.
+    depends_on:
+    - ref
+  ingestion:
+    responsibility: Ingestion job metadata, checkpoints, attempts, and provider execution
+      status.
+    depends_on:
+    - ref
+  quality:
+    responsibility: Data validation findings, data-quality events, and report summaries.
+    depends_on:
+    - ref
+    - market_raw
+    - market_clean
+    - ingestion
+  features:
+    responsibility: Statistical feature definitions, runs, values, and diagnostics
+      derived from clean data.
+    depends_on:
+    - ref
+    - market_clean
+  signals:
+    responsibility: Trading-signal definitions, generated signals, confidence, and
+      feature lineage.
+    depends_on:
+    - ref
+    - features
+  audit:
+    responsibility: Append-only audit trail for configuration and operational decisions.
+    depends_on:
+    - ref
+  config:
+    responsibility: Versioned system configuration snapshots and activation state.
+    depends_on:
+    - ref
+    - audit
+entities:
+  ref.asset:
+    purpose: Canonical tradable instrument metadata sourced from the approved asset
+      universe.
+    primary_key: asset_id
+    important_fields:
+    - display_name
+    - asset_class
+    - base_currency
+    - quote_currency
+    - status
+    - created_at
+    - updated_at
+    foreign_keys: {}
+    relationships:
+    - ref.asset_provider_symbol
+    - ref.asset_cftc_mapping
+    - market_raw.raw_candle
+    - market_clean.clean_candle
+    - market_live.live_quote
+  ref.provider:
+    purpose: Data-provider registry supporting future providers without schema redesign.
+    primary_key: provider_id
+    important_fields:
+    - provider_name
+    - provider_type
+    - capability_profile
+    - status
+    foreign_keys: {}
+    relationships:
+    - ref.asset_provider_symbol
+    - ingestion.ingestion_job
+    - market_raw.raw_candle
+  ref.asset_provider_symbol:
+    purpose: Provider-specific symbols for each asset with effective dating and confidence
+      notes.
+    primary_key: asset_provider_symbol_id
+    important_fields:
+    - provider_symbol
+    - symbol_status
+    - effective_from
+    - effective_to
+    - notes
+    foreign_keys:
+      asset_id: ref.asset
+      provider_id: ref.provider
+    relationships:
+    - market_raw.raw_candle
+    - market_live.live_quote
+  ref.timeframe:
+    purpose: Canonical and derived timeframe catalog.
+    primary_key: timeframe_id
+    important_fields:
+    - timeframe_code
+    - seconds
+    - category
+    - is_canonical
+    - aggregation_rule
+    foreign_keys: {}
+    relationships:
+    - market_raw.raw_candle
+    - market_clean.clean_candle
+    - features.feature_value
+  ref.exchange:
+    purpose: Exchange or venue metadata for assets where exchange context matters.
+    primary_key: exchange_id
+    important_fields:
+    - exchange_code
+    - display_name
+    - timezone
+    - country
+    - calendar_id
+    foreign_keys:
+      calendar_id: ref.market_calendar
+    relationships:
+    - ref.asset_listing
+  ref.market_calendar:
+    purpose: Named trading calendar metadata used by future aggregation and session
+      rules.
+    primary_key: calendar_id
+    important_fields:
+    - calendar_code
+    - timezone
+    - session_policy_status
+    - notes
+    foreign_keys: {}
+    relationships:
+    - ref.exchange
+    - ref.asset_listing
+  ref.asset_listing:
+    purpose: Optional exchange/listing metadata for stocks, ETFs, futures-like instruments,
+      and indices.
+    primary_key: asset_listing_id
+    important_fields:
+    - listing_symbol
+    - listing_status
+    - primary_listing
+    foreign_keys:
+      asset_id: ref.asset
+      exchange_id: ref.exchange
+    relationships: []
+  ref.asset_cftc_mapping:
+    purpose: CFTC mapping state without invented commodity codes.
+    primary_key: asset_id
+    important_fields:
+    - mapping_status
+    - commodity_code
+    - verification_status
+    - notes
+    foreign_keys:
+      asset_id: ref.asset
+    relationships: []
+  market_raw.raw_candle:
+    purpose: Immutable raw OHLCV bars as delivered by a provider, including provider
+      metadata.
+    primary_key: raw_candle_id
+    important_fields:
+    - asset_id
+    - provider_id
+    - timeframe_id
+    - provider_symbol
+    - observed_at
+    - open
+    - high
+    - low
+    - close
+    - volume
+    - raw_payload_hash
+    - ingestion_job_id
+    foreign_keys:
+      asset_id: ref.asset
+      provider_id: ref.provider
+      timeframe_id: ref.timeframe
+      ingestion_job_id: ingestion.ingestion_job
+    relationships:
+    - quality.data_quality_event
+    - market_clean.clean_candle
+  market_raw.raw_tick:
+    purpose: Optional immutable tick-level observations for providers/assets that
+      support ticks.
+    primary_key: raw_tick_id
+    important_fields:
+    - asset_id
+    - provider_id
+    - observed_at
+    - bid
+    - ask
+    - last
+    - volume
+    - ingestion_job_id
+    foreign_keys:
+      asset_id: ref.asset
+      provider_id: ref.provider
+      ingestion_job_id: ingestion.ingestion_job
+    relationships:
+    - quality.data_quality_event
+  market_clean.clean_candle:
+    purpose: Validated OHLCV bars normalized to canonical conventions and quality
+      state.
+    primary_key: clean_candle_id
+    important_fields:
+    - asset_id
+    - timeframe_id
+    - candle_time
+    - open
+    - high
+    - low
+    - close
+    - volume
+    - quality_status
+    - source_lineage_id
+    foreign_keys:
+      asset_id: ref.asset
+      timeframe_id: ref.timeframe
+      source_lineage_id: market_clean.candle_lineage
+    relationships:
+    - features.feature_value
+    - signals.generated_signal
+    - quality.data_quality_event
+  market_clean.derived_candle:
+    purpose: Higher-timeframe bars aggregated from clean canonical data.
+    primary_key: derived_candle_id
+    important_fields:
+    - asset_id
+    - timeframe_id
+    - candle_time
+    - open
+    - high
+    - low
+    - close
+    - volume
+    - aggregation_run_id
+    - completeness_ratio
+    foreign_keys:
+      asset_id: ref.asset
+      timeframe_id: ref.timeframe
+      aggregation_run_id: market_clean.aggregation_run
+    relationships:
+    - features.feature_value
+  market_clean.candle_lineage:
+    purpose: Lineage linking clean candles back to raw provider observations and cleaning
+      decisions.
+    primary_key: source_lineage_id
+    important_fields:
+    - raw_source_count
+    - cleaning_run_id
+    - provider_priority_used
+    - transformation_notes
+    foreign_keys:
+      cleaning_run_id: market_clean.cleaning_run
+    relationships:
+    - market_clean.clean_candle
+  market_clean.cleaning_run:
+    purpose: Batch-level metadata for cleaning and normalization operations.
+    primary_key: cleaning_run_id
+    important_fields:
+    - run_started_at
+    - run_completed_at
+    - ruleset_version
+    - status
+    foreign_keys: {}
+    relationships:
+    - market_clean.candle_lineage
+    - quality.validation_report
+  market_clean.aggregation_run:
+    purpose: Batch metadata for deriving higher timeframes from clean canonical bars.
+    primary_key: aggregation_run_id
+    important_fields:
+    - source_timeframe_id
+    - target_timeframe_id
+    - calendar_policy_version
+    - status
+    foreign_keys:
+      source_timeframe_id: ref.timeframe
+      target_timeframe_id: ref.timeframe
+    relationships:
+    - market_clean.derived_candle
+  market_live.live_quote:
+    purpose: Latest or recent live quote snapshots separated from historical stores.
+    primary_key: live_quote_id
+    important_fields:
+    - asset_id
+    - provider_id
+    - provider_symbol
+    - observed_at
+    - bid
+    - ask
+    - last
+    - volume
+    - received_at
+    foreign_keys:
+      asset_id: ref.asset
+      provider_id: ref.provider
+    relationships:
+    - market_live.live_session
+  market_live.live_candle_buffer:
+    purpose: Transient in-progress live candles before acceptance into historical
+      ingestion flow.
+    primary_key: live_candle_buffer_id
+    important_fields:
+    - asset_id
+    - provider_id
+    - timeframe_id
+    - candle_time
+    - open
+    - high
+    - low
+    - close
+    - volume
+    - state
+    foreign_keys:
+      asset_id: ref.asset
+      provider_id: ref.provider
+      timeframe_id: ref.timeframe
+    relationships: []
+  market_live.live_session:
+    purpose: Provider live-stream session metadata and heartbeat state.
+    primary_key: live_session_id
+    important_fields:
+    - provider_id
+    - started_at
+    - ended_at
+    - status
+    - heartbeat_at
+    foreign_keys:
+      provider_id: ref.provider
+    relationships:
+    - market_live.live_quote
+  ingestion.ingestion_job:
+    purpose: Planned or executed ingestion unit metadata without implementing ingestion
+      itself.
+    primary_key: ingestion_job_id
+    important_fields:
+    - provider_id
+    - asset_id
+    - timeframe_id
+    - job_type
+    - range_start
+    - range_end
+    - status
+    - priority
+    foreign_keys:
+      provider_id: ref.provider
+      asset_id: ref.asset
+      timeframe_id: ref.timeframe
+    relationships:
+    - ingestion.ingestion_attempt
+    - market_raw.raw_candle
+    - market_raw.raw_tick
+  ingestion.ingestion_attempt:
+    purpose: Attempt-level execution metadata for retry and failure analysis.
+    primary_key: ingestion_attempt_id
+    important_fields:
+    - ingestion_job_id
+    - attempt_number
+    - started_at
+    - completed_at
+    - status
+    - error_class
+    foreign_keys:
+      ingestion_job_id: ingestion.ingestion_job
+    relationships:
+    - quality.validation_report
+  ingestion.ingestion_checkpoint:
+    purpose: Provider/asset/timeframe checkpoint state for resumable future ingestion.
+    primary_key: ingestion_checkpoint_id
+    important_fields:
+    - provider_id
+    - asset_id
+    - timeframe_id
+    - last_successful_observed_at
+    - checkpoint_state
+    foreign_keys:
+      provider_id: ref.provider
+      asset_id: ref.asset
+      timeframe_id: ref.timeframe
+    relationships: []
+  quality.validation_report:
+    purpose: Summary of validation results for a job, cleaning run, aggregation run,
+      or time range.
+    primary_key: validation_report_id
+    important_fields:
+    - scope_type
+    - scope_id
+    - asset_id
+    - timeframe_id
+    - report_started_at
+    - report_completed_at
+    - status
+    - summary
+    foreign_keys:
+      asset_id: ref.asset
+      timeframe_id: ref.timeframe
+    relationships:
+    - quality.data_quality_event
+  quality.data_quality_event:
+    purpose: Atomic quality finding such as missing candles, duplicates, abnormal
+      prices, or schema drift.
+    primary_key: data_quality_event_id
+    important_fields:
+    - validation_report_id
+    - event_type
+    - severity
+    - asset_id
+    - provider_id
+    - timeframe_id
+    - observed_at
+    - details
+    foreign_keys:
+      validation_report_id: quality.validation_report
+      asset_id: ref.asset
+      provider_id: ref.provider
+      timeframe_id: ref.timeframe
+    relationships: []
+  quality.missing_candle_gap:
+    purpose: Normalized representation of contiguous missing candle intervals.
+    primary_key: missing_candle_gap_id
+    important_fields:
+    - asset_id
+    - timeframe_id
+    - provider_id
+    - gap_start
+    - gap_end
+    - expected_count
+    - missing_count
+    - resolution_status
+    foreign_keys:
+      asset_id: ref.asset
+      timeframe_id: ref.timeframe
+      provider_id: ref.provider
+    relationships:
+    - quality.validation_report
+  features.feature_definition:
+    purpose: Versioned feature definition metadata for returns, rolling statistics,
+      lead-lag, correlations, z-scores, and stationarity diagnostics.
+    primary_key: feature_definition_id
+    important_fields:
+    - feature_name
+    - feature_family
+    - parameters
+    - version
+    - output_type
+    - status
+    foreign_keys: {}
+    relationships:
+    - features.feature_run
+    - features.feature_value
+  features.feature_run:
+    purpose: Feature computation run metadata and source data window.
+    primary_key: feature_run_id
+    important_fields:
+    - feature_definition_id
+    - source_timeframe_id
+    - range_start
+    - range_end
+    - run_started_at
+    - status
+    - as_of_time
+    - data_cutoff_time
+    - available_at
+    foreign_keys:
+      feature_definition_id: features.feature_definition
+      source_timeframe_id: ref.timeframe
+    relationships:
+    - features.feature_value
+    - features.stationarity_diagnostic
+  features.feature_value:
+    purpose: Time-indexed feature values keyed by asset, timeframe, feature definition,
+      and timestamp.
+    primary_key: feature_value_id
+    important_fields:
+    - asset_id
+    - timeframe_id
+    - feature_definition_id
+    - feature_run_id
+    - feature_time
+    - value_numeric
+    - value_json
+    - as_of_time
+    - data_cutoff_time
+    - available_at
+    foreign_keys:
+      asset_id: ref.asset
+      timeframe_id: ref.timeframe
+      feature_definition_id: features.feature_definition
+      feature_run_id: features.feature_run
+    relationships:
+    - signals.signal_feature_reference
+  features.pair_feature_value:
+    purpose: Pairwise feature storage for correlations, lead-lag, spreads, and cross-asset
+      diagnostics.
+    primary_key: pair_feature_value_id
+    important_fields:
+    - asset_id_left
+    - asset_id_right
+    - timeframe_id
+    - feature_definition_id
+    - feature_time
+    - value_numeric
+    - value_json
+    - as_of_time
+    - data_cutoff_time
+    - available_at
+    foreign_keys:
+      asset_id_left: ref.asset
+      asset_id_right: ref.asset
+      timeframe_id: ref.timeframe
+      feature_definition_id: features.feature_definition
+    relationships:
+    - signals.signal_feature_reference
+  features.stationarity_diagnostic:
+    purpose: Dedicated diagnostic outputs for stationarity tests and related metadata.
+    primary_key: stationarity_diagnostic_id
+    important_fields:
+    - asset_id
+    - timeframe_id
+    - feature_run_id
+    - diagnostic_time
+    - method
+    - statistic
+    - p_value
+    - conclusion
+    - as_of_time
+    - data_cutoff_time
+    - available_at
+    foreign_keys:
+      asset_id: ref.asset
+      timeframe_id: ref.timeframe
+      feature_run_id: features.feature_run
+    relationships: []
+  signals.signal_model:
+    purpose: Versioned signal or model definition metadata independent of generated
+      signals.
+    primary_key: signal_model_id
+    important_fields:
+    - model_name
+    - model_version
+    - signal_family
+    - parameters
+    - status
+    foreign_keys: {}
+    relationships:
+    - signals.signal_run
+    - signals.generated_signal
+  signals.signal_run:
+    purpose: Signal generation run metadata and source feature window.
+    primary_key: signal_run_id
+    important_fields:
+    - signal_model_id
+    - range_start
+    - range_end
+    - run_started_at
+    - status
+    - as_of_time
+    - data_cutoff_time
+    - available_at
+    foreign_keys:
+      signal_model_id: signals.signal_model
+    relationships:
+    - signals.generated_signal
+  signals.generated_signal:
+    purpose: Generated signal values with confidence, direction, timestamps, and model
+      lineage.
+    primary_key: generated_signal_id
+    important_fields:
+    - asset_id
+    - timeframe_id
+    - signal_model_id
+    - signal_run_id
+    - signal_time
+    - direction
+    - strength
+    - confidence
+    - horizon
+    - status
+    - as_of_time
+    - data_cutoff_time
+    - available_at
+    foreign_keys:
+      asset_id: ref.asset
+      timeframe_id: ref.timeframe
+      signal_model_id: signals.signal_model
+      signal_run_id: signals.signal_run
+    relationships:
+    - signals.signal_feature_reference
+  signals.signal_feature_reference:
+    purpose: Lineage table linking generated signals to the exact single-asset or
+      pairwise feature values used to produce them.
+    primary_key: signal_feature_reference_id
+    important_fields:
+    - generated_signal_id
+    - feature_definition_id
+    - feature_value_id
+    - contribution_weight
+    - notes
+    - pair_feature_value_id
+    - lineage_role
+    foreign_keys:
+      generated_signal_id: signals.generated_signal
+      feature_definition_id: features.feature_definition
+      feature_value_id: features.feature_value
+      pair_feature_value_id: features.pair_feature_value
+    relationships: []
+  audit.audit_event:
+    purpose: Append-only audit events for configuration, validation, ingestion, and
+      operational decisions.
+    primary_key: audit_event_id
+    important_fields:
+    - event_time
+    - actor_type
+    - actor_id
+    - event_type
+    - entity_ref
+    - before_hash
+    - after_hash
+    - details
+    foreign_keys: {}
+    relationships:
+    - config.configuration_version
+  config.configuration_version:
+    purpose: Immutable configuration snapshots for asset universe, providers, priorities,
+      and runtime policies.
+    primary_key: configuration_version_id
+    important_fields:
+    - config_domain
+    - version_label
+    - content_hash
+    - created_at
+    - created_by
+    - activation_status
+    foreign_keys:
+      audit_event_id: audit.audit_event
+    relationships:
+    - config.active_configuration
+  config.active_configuration:
+    purpose: Current active configuration pointer per domain.
+    primary_key: active_configuration_id
+    important_fields:
+    - config_domain
+    - configuration_version_id
+    - activated_at
+    - activated_by
+    foreign_keys:
+      configuration_version_id: config.configuration_version
+    relationships: []
+market_data_strategy:
+  raw_candles:
+    purpose: Preserve provider-original observations for reproducibility, re-cleaning,
+      and audit.
+    mutation_policy: append_only_except_quarantine_metadata
+    storage_schema: market_raw
+  cleaned_candles:
+    purpose: Normalize symbols, timestamps, OHLCV conventions, provider priority,
+      and quality status.
+    mutation_policy: versioned_reprocessing_runs
+    storage_schema: market_clean
+  derived_candles:
+    purpose: Store higher-timeframe bars aggregated from clean canonical data rather
+      than provider-specific raw inputs.
+    source_timeframe: 1m canonical clean candles
+    derived_timeframes:
+    - 5m
+    - 15m
+    - 1h
+    - 4h
+    - 1d
+    - 1w
+    - 1mo
+live_data_strategy:
+  isolation_principle: Live data is stored in market_live only and never directly
+    mutates market_raw or market_clean.
+  promotion_rule: Future ingestion/validation workflow may convert accepted live buffers
+    into historical raw records through controlled ingestion jobs.
+  expected_tables:
+  - market_live.live_quote
+  - market_live.live_candle_buffer
+  - market_live.live_session
+feature_storage_strategy:
+  supported_families:
+  - returns
+  - rolling_statistics
+  - lead_lag_features
+  - correlations
+  - z_scores
+  - stationarity_diagnostics
+  storage_model: feature_definition + feature_run + feature_value for single-asset
+    features; pair_feature_value for pairwise features; dedicated diagnostics for
+    stationarity outputs.
+  anti_lookahead_fields:
+  - as_of_time
+  - data_cutoff_time
+  - available_at
+signal_storage_strategy:
+  storage_model: signal_model + signal_run + generated_signal + signal_feature_reference.
+  required_lineage: Every generated signal must reference its model version and may
+    reference feature values used to produce it.
+  feature_lineage: signals.signal_feature_reference supports references to both features.feature_value
+    and features.pair_feature_value with anti-look-ahead timestamps.
+indexing_strategy:
+  primary_indexes: Every entity primary key.
+  secondary_indexes:
+  - ref.asset(asset_class, status)
+  - ref.asset_provider_symbol(provider_id, provider_symbol)
+  - ingestion.ingestion_job(status, provider_id, asset_id, timeframe_id)
+  - quality.data_quality_event(asset_id, timeframe_id, observed_at, severity)
+  - features.feature_value(feature_definition_id, asset_id, timeframe_id, feature_time)
+  - signals.generated_signal(asset_id, timeframe_id, signal_time, signal_model_id)
+  composite_indexes:
+  - entity: market_raw.raw_candle
+    keys:
+    - asset_id
+    - provider_id
+    - timeframe_id
+    - observed_at
+    reason: Provider-specific time-series retrieval and duplicate detection.
+  - entity: market_clean.clean_candle
+    keys:
+    - asset_id
+    - timeframe_id
+    - candle_time
+    reason: Primary historical analytical access pattern.
+  - entity: market_clean.derived_candle
+    keys:
+    - asset_id
+    - timeframe_id
+    - candle_time
+    reason: Higher-timeframe analytical access pattern.
+  - entity: market_live.live_quote
+    keys:
+    - asset_id
+    - provider_id
+    - observed_at
+    reason: Fast latest quote retrieval and provider monitoring.
+partitioning_strategy:
+  large_tables:
+  - market_raw.raw_candle
+  - market_raw.raw_tick
+  - market_clean.clean_candle
+  - market_clean.derived_candle
+  - features.feature_value
+  - features.pair_feature_value
+  - signals.generated_signal
+  - audit.audit_event
+  partition_key: time column first, optionally subpartitioned or indexed by asset_id/provider_id
+  granularity:
+    raw_candles_1m: monthly
+    raw_ticks: daily_or_weekly
+    clean_candles: monthly
+    derived_candles: yearly_or_monthly_by_timeframe
+    feature_values: monthly
+    generated_signals: monthly
+    audit_events: monthly_or_quarterly
+  benefits:
+  - bounded index size
+  - faster time-window scans
+  - easier archival and retention
+  - parallel ingestion and maintenance
+retention_strategy:
+  raw_data:
+    domain: market_raw
+    owner: Data Engineering
+    responsibility: Preserve immutable provider-original observations for replay,
+      re-cleaning, and audit.
+    future_policy: Configurable by asset class, provider, timeframe, and regulatory/audit
+      need.
+  cleaned_data:
+    domain: market_clean
+    owner: Data Engineering with Quant Research consumers
+    responsibility: Maintain analysis-ready canonical and derived history used by
+      features and research.
+    future_policy: Configurable by asset class, timeframe, quality state, and downstream
+      dependency.
+  live_data:
+    domain: market_live
+    owner: Market Connectivity / Operations
+    responsibility: Retain only operationally useful live snapshots and buffers while
+      keeping live storage isolated from historical stores.
+    future_policy: Configurable by provider, asset class, stream type, and operational
+      monitoring need.
+  ingestion_metadata:
+    domain: ingestion
+    owner: Data Engineering
+    responsibility: Maintain job, attempt, and checkpoint history needed for replay,
+      incident analysis, and scheduling decisions.
+    future_policy: Configurable by job type, provider, status, and incident/audit
+      requirements.
+  data_quality:
+    domain: quality
+    owner: Data Quality / Data Engineering
+    responsibility: Preserve validation reports and granular quality events needed
+      for trust, remediation, and historical interpretation.
+    future_policy: Configurable by severity, event type, asset class, and report scope.
+  features:
+    domain: features
+    owner: Quant Research
+    responsibility: Retain feature definitions, runs, values, diagnostics, and anti-look-ahead
+      metadata required for reproducible research and backtesting.
+    future_policy: Configurable by feature family, model dependency, experiment lifecycle,
+      and storage cost.
+  signals:
+    domain: signals
+    owner: Quant Research / Trading Systems
+    responsibility: Retain generated signals, confidence, model lineage, and feature
+      references required for audit and performance attribution.
+    future_policy: Configurable by model family, trading horizon, deployment status,
+      and compliance need.
+  audit_logs:
+    domain: audit
+    owner: Platform Governance
+    responsibility: Preserve append-only evidence of configuration and operational
+      decisions.
+    future_policy: Configurable by event type, severity, regulatory need, and governance
+      policy.
+  system_configuration:
+    domain: config
+    owner: Platform Governance / Engineering
+    responsibility: Preserve immutable configuration snapshots and active configuration
+      pointers for reproducibility.
+    future_policy: Configurable by configuration domain, activation status, and dependency
+      on historical runs.
+  operational_logs:
+    domain: cross_domain
+    owner: Platform Operations
+    responsibility: Retain non-domain operational logs needed for troubleshooting
+      and service health.
+    future_policy: Configurable by service, severity, incident linkage, and storage
+      tier.
+validation_rules:
+  no_circular_schema_dependencies: true
+  normalized_reference_metadata: true
+  historical_live_separation_required: true
+  future_provider_extension_without_schema_redesign: true
+  implementation_artifacts_forbidden: true
+anti_lookahead_strategy:
+  purpose: Prevent look-ahead bias by making every feature and signal explicitly state
+    when inputs were observed, cut off, and available for decision use.
+  required_fields:
+    as_of_time: Logical market or decision time for the feature/signal. This is the
+      timestamp the value claims to represent, not when it was computed.
+    data_cutoff_time: Latest source observation timestamp allowed as input. Feature
+      and signal generation must not depend on data later than this cutoff.
+    available_at: Earliest timestamp at which the computed value is considered usable
+      by downstream decisions after provider delay, cleaning, aggregation, and computation
+      latency.
+  field_placement:
+    features.feature_run:
+    - as_of_time
+    - data_cutoff_time
+    - available_at
+    features.feature_value:
+    - as_of_time
+    - data_cutoff_time
+    - available_at
+    features.pair_feature_value:
+    - as_of_time
+    - data_cutoff_time
+    - available_at
+    features.stationarity_diagnostic:
+    - as_of_time
+    - data_cutoff_time
+    - available_at
+    signals.signal_run:
+    - as_of_time
+    - data_cutoff_time
+    - available_at
+    signals.generated_signal:
+    - as_of_time
+    - data_cutoff_time
+    - available_at
+  architectural_rules:
+  - available_at must be greater than or equal to as_of_time for decision-facing records.
+  - data_cutoff_time must be less than or equal to as_of_time unless a documented
+    delayed-publication source requires a stricter earlier cutoff.
+  - signals must reference only feature values whose available_at is less than or
+    equal to the signal available_at.
+  - backtests must consume signal records by available_at, not by computation completion
+    time or persisted order.
+feature_lineage_strategy:
+  purpose: Support debugging, reproducibility, and auditability by preserving exact
+    links from each generated signal to the single-asset and pairwise feature values
+    used to produce it.
+  lineage_entity: signals.signal_feature_reference
+  supported_feature_value_targets:
+  - features.feature_value
+  - features.pair_feature_value
+  reference_rules:
+  - Each lineage row must reference a generated_signal.
+  - Each lineage row must reference at least one of feature_value_id or pair_feature_value_id.
+  - A row may reference only one feature value target unless it is explicitly documented
+    as a composite lineage role.
+  - feature_definition_id identifies the definition used by the referenced feature
+    value for fast audit navigation.
+  - lineage_role describes whether the feature was an input, filter, normalization
+    input, regime detector, or diagnostic support.
+  reproducibility_support:
+  - model_version
+  - signal_run_id
+  - feature_run_id
+  - feature_definition_id
+  - as_of_time
+  - data_cutoff_time
+  - available_at
